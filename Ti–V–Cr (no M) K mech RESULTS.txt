@@ -1,0 +1,57 @@
+============================================================
+Ti-V-Cr Convergence (Anisotropic K-mesh)
+============================================================
+Cell: [9.0765 3.0255 3.0255]
+
+============================================================
+ANISOTROPIC K-POINT CONVERGENCE
+Cell: [9.0765 3.0255 3.0255]
+Fixed: ecut=400, sigma=0.2
+Vary k_a = [4,6,8,10,12], k_b=k_c=4
+============================================================
+  k=     (4, 4, 4)  E = -8.002947 eV/atom
+  k=     (6, 4, 4)  E = -8.003013 eV/atom
+  k=     (8, 4, 4)  E = -8.002915 eV/atom
+  k=    (10, 4, 4)  E = -8.002981 eV/atom
+  k=    (12, 4, 4)  E = -8.003018 eV/atom
+
+               k    ΔE (meV/atom)
+  --------------------------------
+       (6, 4, 4)           -0.066  <-- CONVERGED
+       (8, 4, 4)           +0.098
+      (10, 4, 4)           -0.065
+      (12, 4, 4)           -0.038
+
+  [OK] Converged at k=(6, 4, 4)
+
+============================================================
+PLANE-WAVE CUTOFF CONVERGENCE
+Fixed: kpts=(6, 4, 4), sigma=0.2
+============================================================
+  ecut= 250 eV  E = -7.799864 eV/atom
+  ecut= 300 eV  E = -7.878556 eV/atom
+  ecut= 350 eV  E = -7.951354 eV/atom
+  ecut= 400 eV  E = -8.003013 eV/atom
+  ecut= 450 eV  E = -8.023843 eV/atom
+  ecut= 500 eV  E = -8.029554 eV/atom
+  ecut= 550 eV  E = -8.033253 eV/atom
+  ecut= 600 eV  E = -8.038533 eV/atom
+
+    ecut    ΔE (meV/atom)
+     300          -78.693
+     350          -72.798
+     400          -51.659
+     450          -20.830
+     500           -5.711
+     550           -3.699
+     600           -5.281
+/tmp/ipykernel_58/2621015470.py:159: UserWarning: No artists with labels found to put in legend.  Note that artists whose label start with an underscore are ignored when legend() is called with no argument.
+  ax.legend(loc='upper right')
+
+============================================================
+FINAL RECOMMENDED PARAMETERS
+============================================================
+  K-points:  (6, 4, 4)
+  Cutoff:    600 eV
+  Smearing:  0.1-0.2 eV
+============================================================

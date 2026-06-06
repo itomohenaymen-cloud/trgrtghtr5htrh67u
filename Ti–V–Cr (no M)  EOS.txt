@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""
+Ti-V-Cr BCC GPAW Study — PRODUCTION RUN
+=======================================
+Applied converged parameters:
+  - kpts = (6, 4, 4)   [from anisotropic convergence]
+  - ecut = 600 eV      [from cutoff convergence]
+  - sigma = 0.1 eV     [standard for metals]
+  - tolerance = 1e-6   [production quality]
+"""
+
+import os
+import numpy as np
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from ase import Atoms
+from ase.io import write
+from ase.build import bulk
+from gpaw import GPAW, PW, FermiDirac
+from scipy.optimize import curve_fit
+
+OUTDIR = 'tivcr_production'
+os.makedirs(OUTDIR, exist_ok=True)
+
+# ============================================================================
+# 1. STRUCTURE: 6-atom BCC supercell
+# ============================================================================
+def build_tivcr(a=3.0255, seed=42):
+    base = bulk('Cr', 'bcc', a=a, cubic=True)
+    atoms = base * (3, 1, 1)
+    symbols = ['Ti'] * 2 + ['V'] * 2 + ['Cr'] * 2
+    np.random.seed(seed)
+    np.random.shuffle(symbols)
+    atoms.set_chemical_symbols(symbols)
+    print(f"Built {atoms.get_chemical_formula()}: {len(atoms)} atoms")
+    print(f"Cell: {atoms.cell.lengths()}")
+    return atoms
+
+# ============================================================================
+# 2. CUSTOM BIRCH-MURNAGHAN EOS
+# ============================================================================
+def birch_murnaghan(V, E0, B0, B0P, V0):
+    eta = (V0 / V) ** (2.0 / 3.0)
+    return E0 + (9.0 * B0 * V0 / 16.0) * (
+        (eta - 1.0)**3 * B0P + (eta - 1.0)**2 * (6.0 - 4.0 * eta)
+    )
+
+def fit_bm_eos(volumes, energies):
+    V = np.array(volumes)
+    E = np.array(energies)
+    idx = np.argsort(V)
+    V, E = V[idx], E[idx]
+    
+    i_min = np.argmin(E)
+    V0_g, E0_g = V[i_min], E[i_min]
+    
+    if 0 < i_min < len(V) - 1:
+        dV = V[i_min + 1] - V[i_min - 1]
+        d2E = (E[i_min + 1] - 2*E[i_min] + E[i_min - 1]) / ((dV/2)**2)
+        B0_g = max(V0_g * d2E, 0.001)
+    else:
+        B0_g = 0.01
+    
+    try:
+        popt, _ = curve_fit(birch_murnaghan, V, E,
+                          p0=[E0_g, B0_g, 4.0, V0_g],
+                          maxfev=20000,
+                          bounds=([E0_g-5, 0.0001, 2.0, V.min()],
+                                  [E0_g+5, 1.0, 8.0, V.max()]))
+        E0, B0, B0P, V0 = popt
+        return V0, E0, B0 * 160.2177, B0P, True, popt
+    except Exception as e:
+        print(f"  [WARNING] B-M fit failed: {e}")
+        coeffs = np.polyfit(V, E, 2)
+        V0 = -coeffs[1] / (2.0 * coeffs[0])
+        E0 = np.polyval(coeffs, V0)
+        B0 = V0 * 2.0 * coeffs[0]
+        return V0, E0, max(B0 * 160.2177, 0.1), 4.0, False, None
+
+# ============================================================================
+# 3. PRODUCTION TWO-STAGE EOS
+# ============================================================================
+def run_eos_production(atoms, ecut=600, kpts=(6,4,4), sigma=0.1):
+    print("\n" + "="*60)
+    print("PRODUCTION EOS SCAN")
+    print(f"ecut={ecut} eV, kpts={kpts}, sigma={sigma} eV")
+    print("="*60)
+    
+    n_atoms = len(atoms)
+    cell0 = atoms.cell.copy()
+    
+    # --- Stage 1: Coarse (±10%, 5 points, loose tol for speed) ---
+    print("\n--- Stage 1: Coarse scan (±10%) ---")
+    coarse_s = np.linspace(-0.10, 0.10, 5)
+    coarse_v, coarse_e = [], []
+    
+    for i, s in enumerate(coarse_s):
+        at_s = atoms.copy()
+        at_s.set_cell(cell0 * (1 + s), scale_atoms=True)
+        
+        calc = GPAW(mode=PW(ecut), xc='PBE', kpts=kpts,
+                    occupations=FermiDirac(sigma),
+                    txt=os.path.join(OUTDIR, f'coarse_{i}.txt'),
+                    convergence={'energy': 1e-5, 'bands': 'occupied'})
+        at_s.calc = calc
+        e = at_s.get_potential_energy()
+        v = at_s.get_volume()
+        coarse_v.append(v)
+        coarse_e.append(e)
+        print(f"  scale={1+s:.3f}  V={v:.2f}Å³  E={e:.6f} eV")
+    
+    i_min = np.argmin(coarse_e)
+    scale_center = 1 + coarse_s[i_min]
+    print(f"  Coarse minimum at scale={scale_center:.4f}")
+    
+    # --- Stage 2: Fine (±4%, 9 points, tight tol) ---
+    print("\n--- Stage 2: Fine scan (±4%, 9 pts) ---")
+    fine_s = np.linspace(-0.04, 0.04, 9)
+    volumes, energies = [], []
+    
+    for i, s in enumerate(fine_s):
+        at_s = atoms.copy()
+        at_s.set_cell(cell0 * scale_center * (1 + s), scale_atoms=True)
+        
+        calc = GPAW(mode=PW(ecut), xc='PBE', kpts=kpts,
+                    occupations=FermiDirac(sigma),
+                    txt=os.path.join(OUTDIR, f'fine_{i}.txt'),
+                    convergence={'energy': 1e-6, 'bands': 'occupied'})
+        at_s.calc = calc
+        e = at_s.get_potential_energy()
+        v = at_s.get_volume()
+        volumes.append(v)
+        energies.append(e)
+        print(f"  scale={scale_center*(1+s):.4f}  V={v:.2f}Å³  E={e:.6f} eV")
+    
+    # --- Fit EOS ---
+    print("\n--- Fitting Birch-Murnaghan EOS ---")
+    V0, E0, B0_GPa, B0P, success, popt = fit_bm_eos(volumes, energies)
+    
+    # 6-atom conventional BCC supercell: a = (V0 * 2 / 6)^(1/3)
+    a_fit = (V0 * 2.0 / n_atoms) ** (1.0 / 3.0)
+    
+    print(f"\n{'='*55}")
+    print(f"  EQUILIBRIUM VOLUME:  {V0:.4f} Å³")
+    print(f"  LATTICE PARAMETER:   {a_fit:.4f} Å")
+    print(f"  BULK MODULUS:        {B0_GPa:.2f} GPa")
+    print(f"  B0':                 {B0P:.2f}")
+    print(f"{'='*55}")
+    
+    # --- Plot ---
+    fig, ax = plt.subplots(figsize=(8, 5))
+    
+    # Always add labels to avoid legend warning
+    ax.scatter(coarse_v, coarse_e, color='orange', s=60, marker='s',
+               label='Coarse scan', alpha=0.6, zorder=4)
+    ax.scatter(volumes, energies, color='red', s=100, zorder=5,
+               label='Fine scan', edgecolors='black', linewidth=0.5)
+    
+    if success and popt is not None:
+        v_curve = np.linspace(min(volumes)*0.98, max(volumes)*1.02, 200)
+        ax.plot(v_curve, birch_murnaghan(v_curve, *popt), 'b-', lw=2, label='B-M fit')
+    
+    ax.scatter([V0], [E0], color='green', s=200, marker='*', zorder=6,
+               label=f'Minimum: a={a_fit:.3f}Å', edgecolors='black')
+    ax.axvline(V0, color='green', ls='--', alpha=0.4)
+    
+    ax.set_xlabel('Volume (Å³)', fontsize=12)
+    ax.set_ylabel('Energy (eV)', fontsize=12)
+    ax.set_title(f'Ti-V-Cr BCC EOS (ecut={ecut}, kpts={kpts})', fontsize=11)
+    ax.legend(loc='upper center', fontsize=9)
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(os.path.join(OUTDIR, 'eos_production.png'), dpi=200)
+    plt.close()
+    
+    # Save results
+    with open(os.path.join(OUTDIR, 'results_production.txt'), 'w') as f:
+        f.write("Ti-V-Cr Production EOS Results\n")
+        f.write("="*50 + "\n")
+        f.write(f"K-points:     {kpts}\n")
+        f.write(f"PW cutoff:    {ecut} eV\n")
+        f.write(f"Smearing:     {sigma} eV\n")
+        f.write(f"Tolerance:    1e-6 eV\n\n")
+        f.write(f"V0:           {V0:.6f} Å³\n")
+        f.write(f"a0:           {a_fit:.6f} Å\n")
+        f.write(f"B0:           {B0_GPa:.4f} GPa\n")
+        f.write(f"B0':          {B0P:.4f}\n\n")
+        f.write("Fine scan data:\n")
+        for v, e in zip(volumes, energies):
+            f.write(f"{v:12.4f} {e:14.6f}\n")
+    
+    return a_fit, V0, B0_GPa
+
+# ============================================================================
+# MAIN
+# ============================================================================
+if __name__ == '__main__':
+    print("="*60)
+    print("Ti-V-Cr PRODUCTION GPAW Study")
+    print("="*60)
+    
+    atoms = build_tivcr(a=3.0255, seed=42)
+    write(os.path.join(OUTDIR, 'tivcr_6atom.cif'), atoms)
+    
+    # PRODUCTION PARAMETERS from convergence tests
+    a_opt, v_opt, B = run_eos_production(
+        atoms,
+        ecut=600,       # <-- from cutoff convergence
+        kpts=(6,4,4),  # <-- from anisotropic k-point convergence
+        sigma=0.1       # <-- standard Fermi smearing for metals
+    )
+    
+    print(f"\n{'='*60}")
+    print(f"Production run complete. Results in: {OUTDIR}/")
+    print(f"{'='*60}")

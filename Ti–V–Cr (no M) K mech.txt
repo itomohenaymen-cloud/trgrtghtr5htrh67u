@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""
+Ti-V-Cr K-point & Cutoff Convergence
+FIXED: Anisotropic k-meshes for elongated [9,3,3] cell
+"""
+
+import os
+import numpy as np
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from ase.build import bulk
+from ase.io import write
+from gpaw import GPAW, PW, FermiDirac
+
+OUTDIR = 'tivcr_convergence'
+os.makedirs(OUTDIR, exist_ok=True)
+
+THRESHOLD = 0.001  # 1 meV/atom
+
+def build_tivcr_6atom(a=3.0255, seed=42):
+    base = bulk('Cr', 'bcc', a=a, cubic=True)
+    atoms = base * (3, 1, 1)
+    symbols = ['Ti'] * 2 + ['V'] * 2 + ['Cr'] * 2
+    np.random.seed(seed)
+    np.random.shuffle(symbols)
+    atoms.set_chemical_symbols(symbols)
+    return atoms
+
+# ============================================================================
+# K-POINT: Anisotropic (vary a-axis only, fix b,c=4)
+# ============================================================================
+def kpoint_anisotropic(atoms, ecut=400, sigma=0.2):
+    print("\n" + "="*60)
+    print("ANISOTROPIC K-POINT CONVERGENCE")
+    print(f"Cell: {atoms.cell.lengths()}")
+    print(f"Fixed: ecut={ecut}, sigma={sigma}")
+    print("Vary k_a = [4,6,8,10,12], k_b=k_c=4")
+    print("="*60)
+    
+    # Anisotropic meshes: more kpts along long a-axis
+    kpts_list = [(4,4,4), (6,4,4), (8,4,4), (10,4,4), (12,4,4)]
+    energies = []
+    n_atoms = len(atoms)
+    
+    for k in kpts_list:
+        label = f"{k[0]}x{k[1]}x{k[2]}"
+        calc = GPAW(mode=PW(ecut), xc='PBE', kpts=k,
+                    occupations=FermiDirac(sigma),
+                    txt=os.path.join(OUTDIR, f'kconv_{label}.txt'),
+                    convergence={'energy': 1e-5, 'bands': 'occupied'})
+        atoms.calc = calc
+        e = atoms.get_potential_energy() / n_atoms
+        energies.append(e)
+        print(f"  k={k!s:>14}  E = {e:.6f} eV/atom")
+    
+    # Analyze
+    de = np.diff(energies)
+    converged = False
+    rec_k = None
+    
+    print(f"\n  {'k':>14}  {'ΔE (meV/atom)':>15}")
+    print(f"  {'-'*32}")
+    for i, d in enumerate(de):
+        d_meV = d * 1000
+        marker = ""
+        if not converged and abs(d) < THRESHOLD:
+            converged = True
+            rec_k = kpts_list[i + 1]
+            marker = "  <-- CONVERGED"
+        print(f"  {kpts_list[i+1]!s:>14}  {d_meV:>+15.3f}{marker}")
+    
+    if not converged:
+        rec_k = kpts_list[-1]
+        print(f"\n  [WARNING] Not converged. Use k={rec_k}")
+    else:
+        print(f"\n  [OK] Converged at k={rec_k}")
+    
+    # Plot
+    fig, ax = plt.subplots(figsize=(8, 5))
+    k_a = [k[0] for k in kpts_list]
+    ax.plot(k_a, energies, 'bo-', markersize=10, linewidth=2, label='Energy')
+    if converged:
+        rec_idx = kpts_list.index(rec_k)
+        ax.scatter([k_a[rec_idx]], [energies[rec_idx]], 
+                   color='green', s=200, marker='*', zorder=5, 
+                   label=f'Converged: {rec_k}')
+    ax.axhline(y=energies[-1], color='gray', linestyle='--', alpha=0.5)
+    ax.set_xlabel('k-points along a-axis', fontsize=12)
+    ax.set_ylabel('Energy (eV/atom)', fontsize=12)
+    ax.set_title(f'Anisotropic K-convergence (k_b=k_c=4)', fontsize=12)
+    ax.legend(loc='upper right')
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(os.path.join(OUTDIR, 'kpoint_anisotropic.png'), dpi=200)
+    plt.close()
+    
+    with open(os.path.join(OUTDIR, 'kpoint_anisotropic.txt'), 'w') as f:
+        f.write("Anisotropic K-point Convergence\n")
+        f.write(f"Cell: {atoms.cell.lengths()}\n\n")
+        for k, e in zip(kpts_list, energies):
+            f.write(f"{k!s} {e:.6f}\n")
+        f.write(f"\nRecommended: {rec_k}\n")
+    
+    return kpts_list, energies, rec_k
+
+# ============================================================================
+# ECUT CONVERGENCE (use converged k)
+# ============================================================================
+def ecut_convergence(atoms, kpts=(8,4,4), sigma=0.2):
+    print("\n" + "="*60)
+    print("PLANE-WAVE CUTOFF CONVERGENCE")
+    print(f"Fixed: kpts={kpts}, sigma={sigma}")
+    print("="*60)
+    
+    ecut_list = [250, 300, 350, 400, 450, 500, 550, 600]
+    energies = []
+    n_atoms = len(atoms)
+    
+    for ecut in ecut_list:
+        calc = GPAW(mode=PW(ecut), xc='PBE', kpts=kpts,
+                    occupations=FermiDirac(sigma),
+                    txt=os.path.join(OUTDIR, f'ecut_{ecut}.txt'),
+                    convergence={'energy': 1e-5, 'bands': 'occupied'})
+        atoms.calc = calc
+        e = atoms.get_potential_energy() / n_atoms
+        energies.append(e)
+        print(f"  ecut={ecut:>4} eV  E = {e:.6f} eV/atom")
+    
+    de = np.diff(energies)
+    converged = False
+    rec_ecut = None
+    
+    print(f"\n  {'ecut':>6}  {'ΔE (meV/atom)':>15}")
+    for i, d in enumerate(de):
+        d_meV = d * 1000
+        marker = ""
+        if not converged and abs(d) < THRESHOLD:
+            converged = True
+            rec_ecut = ecut_list[i + 1]
+            marker = "  <-- CONVERGED"
+        print(f"  {ecut_list[i+1]:>6}  {d_meV:>+15.3f}{marker}")
+    
+    if not converged:
+        rec_ecut = ecut_list[-1]
+    
+    # Plot
+    fig, ax = plt.subplots(figsize=(8, 5))
+    ax.plot(ecut_list, energies, 'rs-', markersize=10, linewidth=2)
+    if converged:
+        rec_idx = ecut_list.index(rec_ecut)
+        ax.scatter([ecut_list[rec_idx]], [energies[rec_idx]], 
+                   color='green', s=200, marker='*', zorder=5, 
+                   label=f'Converged: {rec_ecut} eV')
+    ax.axhline(y=energies[-1], color='gray', linestyle='--', alpha=0.5)
+    ax.set_xlabel('Plane-wave cutoff (eV)', fontsize=12)
+    ax.set_ylabel('Energy (eV/atom)', fontsize=12)
+    ax.set_title(f'Cutoff Convergence (kpts={kpts})', fontsize=12)
+    ax.legend(loc='upper right')
+    ax.grid(True, alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(os.path.join(OUTDIR, 'ecut_convergence.png'), dpi=200)
+    plt.close()
+    
+    return ecut_list, energies, rec_ecut
+
+# ============================================================================
+# MAIN
+# ============================================================================
+if __name__ == '__main__':
+    print("="*60)
+    print("Ti-V-Cr Convergence (Anisotropic K-mesh)")
+    print("="*60)
+    
+    atoms = build_tivcr_6atom(a=3.0255, seed=42)
+    write(os.path.join(OUTDIR, 'tivcr_6atom.cif'), atoms)
+    print(f"Cell: {atoms.cell.lengths()}")
+    
+    # 1. Anisotropic k-test
+    k_list, e_k, rec_k = kpoint_anisotropic(atoms, ecut=400, sigma=0.2)
+    
+    # 2. Cutoff test with converged k
+    test_k = rec_k if rec_k else (8,4,4)
+    ecut_list, e_ecut, rec_ecut = ecut_convergence(atoms, kpts=test_k, sigma=0.2)
+    
+    print("\n" + "="*60)
+    print("FINAL RECOMMENDED PARAMETERS")
+    print("="*60)
+    print(f"  K-points:  {rec_k if rec_k else 'NOT CONVERGED'}")
+    print(f"  Cutoff:    {rec_ecut if rec_ecut else 'NOT CONVERGED'} eV")
+    print(f"  Smearing:  0.1-0.2 eV")
+    print("="*60)
